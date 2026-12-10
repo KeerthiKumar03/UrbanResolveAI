@@ -16,6 +16,11 @@ import MyComplaintsPage from './pages/MyComplaintsPage';
 import ComplaintDetailsPage from './pages/ComplaintDetailsPage';
 import TrackComplaintPage from './pages/TrackComplaintPage';
 import SystemDiagnosticsPage from './pages/SystemDiagnosticsPage';
+import OfficerDashboard from './pages/OfficerDashboard';
+import OfficerComplaintDetailsPage from './pages/OfficerComplaintDetailsPage';
+import AdminDashboard from './pages/AdminDashboard';
+import AdminOfficersPage from './pages/AdminOfficersPage';
+import AdminComplaintDetailsPage from './pages/AdminComplaintDetailsPage';
 
 // Scroll to top helper on route transition
 function ScrollToTop() {
@@ -49,11 +54,11 @@ function App() {
                 <Route path="/track" element={<TrackComplaintPage />} />
                 <Route path="/diagnostics" element={<SystemDiagnosticsPage />} />
 
-                {/* Protected Citizen Routes (Requires Authentication) */}
+                {/* Protected Citizen Routes (Citizen role strictly required) */}
                 <Route
                   path="/dashboard"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={['citizen']}>
                       <CitizenDashboard />
                     </ProtectedRoute>
                   }
@@ -61,7 +66,7 @@ function App() {
                 <Route
                   path="/report"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={['citizen']}>
                       <ReportIssuePage />
                     </ProtectedRoute>
                   }
@@ -69,7 +74,7 @@ function App() {
                 <Route
                   path="/complaints"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={['citizen']}>
                       <MyComplaintsPage />
                     </ProtectedRoute>
                   }
@@ -77,8 +82,52 @@ function App() {
                 <Route
                   path="/complaints/:id"
                   element={
-                    <ProtectedRoute>
+                    <ProtectedRoute allowedRoles={['citizen']}>
                       <ComplaintDetailsPage />
+                    </ProtectedRoute>
+                  }
+                />
+
+                {/* Protected Officer Routes (Officer role strictly required) */}
+                <Route
+                  path="/officer"
+                  element={
+                    <ProtectedRoute allowedRoles={['officer']}>
+                      <OfficerDashboard />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/officer/complaints/:id"
+                  element={
+                    <ProtectedRoute allowedRoles={['officer']}>
+                      <OfficerComplaintDetailsPage />
+                    </ProtectedRoute>
+                  }
+                />
+
+                {/* Protected Admin Routes (Admin role strictly required) */}
+                <Route
+                  path="/admin"
+                  element={
+                    <ProtectedRoute allowedRoles={['admin']}>
+                      <AdminDashboard />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/admin/officers"
+                  element={
+                    <ProtectedRoute allowedRoles={['admin']}>
+                      <AdminOfficersPage />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/admin/complaints/:id"
+                  element={
+                    <ProtectedRoute allowedRoles={['admin']}>
+                      <AdminComplaintDetailsPage />
                     </ProtectedRoute>
                   }
                 />

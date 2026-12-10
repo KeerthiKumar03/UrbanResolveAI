@@ -1,65 +1,111 @@
 /**
  * UrbanResolve AI - Duplicate Detection Service
- * 
+ *
  * Evaluates whether an incoming civic complaint represents a duplicate of an existing active complaint.
- * 
+ *
  * CORE RULES:
- * 1. Primary Signal: Geographic proximity (configurable threshold, default 50-100 meters).
- * 2. Secondary Signals: Issue category, description similarity, complaint status, time elapsed.
- * 3. Status Priority: Prioritizes active/open complaints. A 'Resolved' complaint does NOT block a new complaint
- *    because the same issue (e.g. pothole or garbage accumulation) may have recurred.
+ * 1. When both complaints carry valid GPS coordinates:
+ *    - Compare Haversine distance against configurable duplicate radius.
+ *    - If outside the radius, NEVER fall back to street-name substring matching.
+ * 2. Only when GPS coordinates are unavailable or invalid on either complaint:
+ *    - Fall back to normalized text proximity matching.
+ * 3. Active Status Priority: Resolved and Rejected complaints do NOT block new reports.
  */
 
-// Configurable threshold (meters) - default 100 meters
 const DEFAULT_DUPLICATE_RADIUS_METERS = parseInt(process.env.DUPLICATE_RADIUS_METERS || '100', 10);
 
+function parseCoordNumber(value) {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
 /**
- * Calculates distance in meters between two geographical points using Haversine formula
+ * Validates that a coordinates object has finite numeric lat/lng within geographic bounds.
+ */
+function hasValidCoordinates(coords) {
+  if (!coords || typeof coords !== 'object' || Array.isArray(coords)) {
+    return false;
+  }
+  const lat = parseCoordNumber(coords.lat);
+  const lng = parseCoordNumber(coords.lng);
+
+  if (lat === null || lng === null) {
+    return false;
+  }
+
+  return lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+
+/**
+ * Calculates distance in meters between two geographical points using the Haversine formula.
+ * Returns Infinity when either coordinate pair is missing or invalid.
  */
 function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
-  if (lat1 === undefined || lon1 === undefined || lat2 === undefined || lon2 === undefined) return Infinity;
-  if (lat1 === null || lon1 === null || lat2 === null || lon2 === null) return Infinity;
+  if (
+    !hasValidCoordinates({ lat: lat1, lng: lon1 }) ||
+    !hasValidCoordinates({ lat: lat2, lng: lon2 })
+  ) {
+    return Infinity;
+  }
 
-  const R = 6371e3; // Earth's radius in metres
-  const φ1 = (lat1 * Math.PI) / 180;
-  const φ2 = (lat2 * Math.PI) / 180;
-  const Δφ = ((lat2 - lat1) * Math.PI) / 180;
-  const Δλ = ((lon2 - lon1) * Math.PI) / 180;
+  const pLat1 = parseCoordNumber(lat1);
+  const pLon1 = parseCoordNumber(lon1);
+  const pLat2 = parseCoordNumber(lat2);
+  const pLon2 = parseCoordNumber(lon2);
+
+  const R = 6371e3; // Earth's radius in meters
+  const phi1 = (pLat1 * Math.PI) / 180;
+  const phi2 = (pLat2 * Math.PI) / 180;
+  const dPhi = ((pLat2 - pLat1) * Math.PI) / 180;
+  const dLambda = ((pLon2 - pLon1) * Math.PI) / 180;
 
   const a =
-    Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
-    Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
+    Math.sin(dPhi / 2) * Math.sin(dPhi / 2) +
+    Math.cos(phi1) * Math.cos(phi2) * Math.sin(dLambda / 2) * Math.sin(dLambda / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 
   return R * c;
 }
 
+function normalizeLocationText(location) {
+  if (typeof location !== 'string') return '';
+  return location.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
 /**
- * Checks an incoming complaint against an in-memory array of complaints
- * 
- * @param {Object} newComplaint - Incoming complaint data { category, location, coordinates: { lat, lng }, ... }
- * @param {Array} existingComplaints - List of existing complaints
- * @param {Object} options - Configurable options { radiusMeters: 100 }
- * @returns {Object} { isDuplicate: boolean, matchedComplaint: Object|null, distanceMeters: number|null, reason: string }
+ * Checks an incoming complaint against an in-memory array of existing complaints.
  */
 function checkDuplicate(newComplaint, existingComplaints = [], options = {}) {
-  const radiusMeters = options.radiusMeters || DEFAULT_DUPLICATE_RADIUS_METERS;
+  const configuredRadius = Number(options.radiusMeters);
+  const radiusMeters =
+    Number.isFinite(configuredRadius) && configuredRadius > 0
+      ? configuredRadius
+      : DEFAULT_DUPLICATE_RADIUS_METERS;
 
-  // Filter ONLY active/open complaints (Resolved complaints do NOT block new reports)
+  const newHasGps = hasValidCoordinates(newComplaint?.coordinates);
+
   const activeComplaints = existingComplaints.filter(
     (c) => c.status && c.status.toLowerCase() !== 'resolved' && c.status.toLowerCase() !== 'rejected'
   );
 
   for (const existing of activeComplaints) {
-    // Category must match to be considered a duplicate civic issue
     if (existing.category !== newComplaint.category) {
       continue;
     }
 
     const complaintRefId = existing.complaintId || existing.id;
+    const existingHasGps = hasValidCoordinates(existing.coordinates);
 
-    // 1. Proximity check via coordinates
-    if (newComplaint.coordinates && existing.coordinates) {
+    // 1. Authoritative GPS check whenever both complaints have valid coordinates
+    if (newHasGps && existingHasGps) {
       const distance = calculateDistanceMeters(
         newComplaint.coordinates.lat,
         newComplaint.coordinates.lng,
@@ -75,21 +121,22 @@ function checkDuplicate(newComplaint, existingComplaints = [], options = {}) {
           reason: `Found active complaint (${complaintRefId}) of same category within ${Math.round(distance)}m.`
         };
       }
+
+      // Outside configured GPS radius: do NOT fall back to street-name substring matching
+      continue;
     }
 
-    // 2. Text proximity check (matching street or landmark)
-    if (newComplaint.location && existing.location) {
-      const locA = newComplaint.location.toLowerCase().trim();
-      const locB = existing.location.toLowerCase().trim();
+    // 2. Fallback text proximity check only when valid GPS coordinates are unavailable on either complaint
+    const locA = normalizeLocationText(newComplaint?.location);
+    const locB = normalizeLocationText(existing.location);
 
-      if (locA.length > 5 && (locB.includes(locA) || locA.includes(locB))) {
-        return {
-          isDuplicate: true,
-          matchedComplaint: existing,
-          distanceMeters: null,
-          reason: `Found active complaint (${complaintRefId}) with matching location landmark.`
-        };
-      }
+    if (locA.length > 5 && locB.length > 5 && (locB.includes(locA) || locA.includes(locB))) {
+      return {
+        isDuplicate: true,
+        matchedComplaint: existing,
+        distanceMeters: null,
+        reason: `Found active complaint (${complaintRefId}) with matching location landmark.`
+      };
     }
   }
 
@@ -102,15 +149,9 @@ function checkDuplicate(newComplaint, existingComplaints = [], options = {}) {
 }
 
 /**
- * Checks an incoming complaint against real MongoDB collection
- * 
- * @param {Object} newComplaint - Incoming complaint data
- * @param {Model} ComplaintModel - Mongoose Complaint model
- * @param {Object} options - Configurable options { radiusMeters: 100 }
- * @returns {Promise<Object>} { isDuplicate: boolean, matchedComplaint: Object|null, distanceMeters: number|null, reason: string }
+ * Checks an incoming complaint against real MongoDB collection.
  */
 async function checkDuplicateInDb(newComplaint, ComplaintModel, options = {}) {
-  // Query only active complaints of the same category
   const activeComplaints = await ComplaintModel.find({
     status: { $nin: ['Resolved', 'Rejected'] },
     category: newComplaint.category
@@ -123,5 +164,6 @@ module.exports = {
   checkDuplicate,
   checkDuplicateInDb,
   calculateDistanceMeters,
+  hasValidCoordinates,
   DEFAULT_DUPLICATE_RADIUS_METERS
 };

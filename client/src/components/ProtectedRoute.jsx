@@ -1,14 +1,14 @@
 import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { ShieldAlert } from 'lucide-react';
 
 /**
  * Route Guard Component
- * Redirects unauthenticated visitors to /login, preserving their original attempted destination
+ * - Redirects unauthenticated visitors to /login
+ * - Optionally enforces allowedRoles and redirects unauthorized roles safely
  */
-export default function ProtectedRoute({ children }) {
-  const { isAuthenticated, loading } = useAuth();
+export default function ProtectedRoute({ children, allowedRoles = null }) {
+  const { user, isAuthenticated, loading } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -27,6 +27,26 @@ export default function ProtectedRoute({ children }) {
         state={{
           from: location,
           message: 'Please sign in or create an account to access this section.'
+        }}
+        replace
+      />
+    );
+  }
+
+  if (Array.isArray(allowedRoles) && allowedRoles.length > 0 && !allowedRoles.includes(user?.role)) {
+    const fallbackDestination =
+      user?.role === 'admin'
+        ? '/admin'
+        : user?.role === 'officer'
+          ? '/officer'
+          : user?.role === 'citizen'
+            ? '/dashboard'
+            : '/';
+    return (
+      <Navigate
+        to={fallbackDestination}
+        state={{
+          message: 'You do not have permission to access that section.'
         }}
         replace
       />

@@ -1,8 +1,10 @@
+require('dotenv').config();
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const User = require('./models/User');
 const Complaint = require('./models/Complaint');
+const { getJwtSecret } = require('./config/jwt');
 
 const API = 'http://localhost:5000/api';
 
@@ -181,7 +183,7 @@ async function runAuthTests() {
     if (resInvalid.status !== 401) throw new Error(`Expected 401, got ${resInvalid.status}`);
 
     // Expired token (create a token expired 1 hour ago)
-    const secret = process.env.JWT_SECRET || 'urbanresolve_jwt_secret_dev_key_2026_super_secure_98765';
+    const secret = getJwtSecret();
     const expiredToken = jwt.sign(
       { id: user1Id, email: testEmail1 },
       secret,

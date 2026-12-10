@@ -1,7 +1,26 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { getJwtSecret, COOKIE_NAME } = require('../config/jwt');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'urbanresolve_jwt_secret_dev_key_2026_super_secure_98765';
+const OBJECT_ID_REGEX = /^[0-9a-fA-F]{24}$/;
+
+/**
+ * Extracts JWT from HttpOnly cookie or Authorization Bearer header.
+ */
+function extractToken(req) {
+  if (req.cookies && typeof req.cookies[COOKIE_NAME] === 'string' && req.cookies[COOKIE_NAME].trim()) {
+    return req.cookies[COOKIE_NAME].trim();
+  }
+
+  if (typeof req.headers.authorization === 'string') {
+    const parts = req.headers.authorization.split(' ');
+    if (parts.length === 2 && /^Bearer$/i.test(parts[0]) && parts[1].trim()) {
+      return parts[1].trim();
+    }
+  }
+
+  return null;
+}
 
 /**
  * Middleware to verify JWT and authenticate requests.
@@ -9,20 +28,7 @@ const JWT_SECRET = process.env.JWT_SECRET || 'urbanresolve_jwt_secret_dev_key_20
  */
 const requireAuth = async (req, res, next) => {
   try {
-    let token = null;
-
-    // 1. Check HttpOnly cookie
-    if (req.cookies && req.cookies.token) {
-      token = req.cookies.token;
-    }
-
-    // 2. Fallback to Authorization Header (Bearer token)
-    if (!token && req.headers.authorization) {
-      const parts = req.headers.authorization.split(' ');
-      if (parts.length === 2 && /^Bearer$/i.test(parts[0])) {
-        token = parts[1];
-      }
-    }
+    const token = extractToken(req);
 
     if (!token) {
       return res.status(401).json({
@@ -31,10 +37,12 @@ const requireAuth = async (req, res, next) => {
       });
     }
 
+    const jwtSecret = getJwtSecret();
+
     // Verify token
     let decoded;
     try {
-      decoded = jwt.verify(token, JWT_SECRET);
+      decoded = jwt.verify(token, jwtSecret);
     } catch (jwtErr) {
       if (jwtErr.name === 'TokenExpiredError') {
         return res.status(401).json({
@@ -43,6 +51,14 @@ const requireAuth = async (req, res, next) => {
           message: 'Your session has expired. Please log in again.'
         });
       }
+      return res.status(401).json({
+        success: false,
+        code: 'TOKEN_INVALID',
+        message: 'Invalid authentication token. Please log in again.'
+      });
+    }
+
+    if (!decoded || typeof decoded.id !== 'string' || !OBJECT_ID_REGEX.test(decoded.id)) {
       return res.status(401).json({
         success: false,
         code: 'TOKEN_INVALID',
@@ -63,7 +79,7 @@ const requireAuth = async (req, res, next) => {
     req.user = user;
     next();
   } catch (error) {
-    console.error('[AuthMiddleware] Error during authentication:', error);
+    console.error('[AuthMiddleware] Error during authentication:', error.message);
     return res.status(500).json({
       success: false,
       message: 'Internal authentication error.'
@@ -77,16 +93,7 @@ const requireAuth = async (req, res, next) => {
  */
 const optionalAuth = async (req, res, next) => {
   try {
-    let token = null;
-
-    if (req.cookies && req.cookies.token) {
-      token = req.cookies.token;
-    } else if (req.headers.authorization) {
-      const parts = req.headers.authorization.split(' ');
-      if (parts.length === 2 && /^Bearer$/i.test(parts[0])) {
-        token = parts[1];
-      }
-    }
+    const token = extractToken(req);
 
     if (!token) {
       req.user = null;
@@ -94,9 +101,14 @@ const optionalAuth = async (req, res, next) => {
     }
 
     try {
-      const decoded = jwt.verify(token, JWT_SECRET);
-      const user = await User.findById(decoded.id).select('-password');
-      req.user = user || null;
+      const jwtSecret = getJwtSecret();
+      const decoded = jwt.verify(token, jwtSecret);
+      if (decoded && typeof decoded.id === 'string' && OBJECT_ID_REGEX.test(decoded.id)) {
+        const user = await User.findById(decoded.id).select('-password');
+        req.user = user || null;
+      } else {
+        req.user = null;
+      }
     } catch (e) {
       req.user = null;
     }
@@ -108,7 +120,36 @@ const optionalAuth = async (req, res, next) => {
   }
 };
 
+/**
+ * Role-based access control middleware factory.
+ * Must run after requireAuth so req.user is populated from the database.
+ * Rejects unauthenticated requests with 401 and unauthorized roles with 403.
+ */
+const requireRole = (...allowedRoles) => {
+  const roles = allowedRoles.flat().filter((r) => typeof r === 'string' && r.trim());
+
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({
+        success: false,
+        message: 'Authentication required. Please log in to continue.'
+      });
+    }
+
+    const userRole = typeof req.user.role === 'string' ? req.user.role : null;
+    if (!userRole || !roles.includes(userRole)) {
+      return res.status(403).json({
+        success: false,
+        message: 'Access denied. You do not have permission to perform this action.'
+      });
+    }
+
+    next();
+  };
+};
+
 module.exports = {
   requireAuth,
-  optionalAuth
+  optionalAuth,
+  requireRole
 };

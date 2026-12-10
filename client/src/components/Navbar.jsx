@@ -18,12 +18,28 @@ export default function Navbar() {
   const navigate = useNavigate();
   const { user, isAuthenticated, logout } = useAuth();
 
+  const isOfficer = isAuthenticated && user?.role === 'officer';
+  const isAdmin = isAuthenticated && user?.role === 'admin';
+
   // Navigation links
   const navLinks = [
     { name: 'Home', path: '/' },
-    { name: 'Report Problem', path: '/report', highlight: true },
-    { name: 'Track Complaint', path: '/track' },
-    ...(isAuthenticated ? [{ name: 'My Complaints', path: '/complaints' }] : [])
+    ...(isAdmin
+      ? [
+          { name: 'Admin Dashboard', path: '/admin' },
+          { name: 'Officers', path: '/admin/officers' },
+          { name: 'Track Complaint', path: '/track' }
+        ]
+      : isOfficer
+        ? [
+            { name: 'Officer Dashboard', path: '/officer' },
+            { name: 'Track Complaint', path: '/track' }
+          ]
+        : [
+            { name: 'Report Problem', path: '/report', highlight: true },
+            { name: 'Track Complaint', path: '/track' },
+            ...(isAuthenticated ? [{ name: 'My Complaints', path: '/complaints' }] : [])
+          ])
   ];
 
   const isActive = (path) => {
@@ -101,12 +117,22 @@ export default function Navbar() {
             {isAuthenticated ? (
               <div className="flex items-center gap-2">
                 <Link
-                  to="/dashboard"
+                  to={isAdmin ? '/admin' : isOfficer ? '/officer' : '/dashboard'}
                   className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-800 bg-slate-900 hover:bg-slate-800 text-xs font-semibold text-slate-200 hover:text-white transition-colors"
-                  title="View your citizen dashboard"
+                  title={isAdmin ? 'View admin dashboard' : isOfficer ? 'View officer dashboard' : 'View your citizen dashboard'}
                 >
                   <User className="w-3.5 h-3.5 text-emerald-400" />
                   <span>{user?.name?.split(' ')[0] || 'Dashboard'}</span>
+                  {isAdmin && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 font-bold uppercase">
+                      Admin
+                    </span>
+                  )}
+                  {isOfficer && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/30 font-bold uppercase">
+                      Officer
+                    </span>
+                  )}
                 </Link>
 
                 <button
@@ -141,13 +167,31 @@ export default function Navbar() {
 
           {/* Mobile Menu Button */}
           <div className="flex md:hidden items-center gap-2">
-            <Link
-              to="/report"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold"
-            >
-              <PlusCircle className="w-4 h-4" />
-              <span>Report</span>
-            </Link>
+            {isAdmin ? (
+              <Link
+                to="/admin"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-bold"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Admin</span>
+              </Link>
+            ) : isOfficer ? (
+              <Link
+                to="/officer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-bold"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Tasks</span>
+              </Link>
+            ) : (
+              <Link
+                to="/report"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>Report</span>
+              </Link>
+            )}
             <button
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
               className="p-2 rounded-lg bg-slate-900 border border-slate-800 text-slate-300 hover:text-white"
@@ -187,12 +231,22 @@ export default function Navbar() {
             {isAuthenticated ? (
               <>
                 <Link
-                  to="/dashboard"
+                  to={isAdmin ? '/admin' : isOfficer ? '/officer' : '/dashboard'}
                   onClick={() => setMobileMenuOpen(false)}
                   className="flex items-center gap-2 text-slate-300 hover:text-white"
                 >
                   <User className="w-4 h-4 text-emerald-400" />
                   <span>{user?.name || 'Dashboard'}</span>
+                  {isAdmin && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold uppercase">
+                      Admin
+                    </span>
+                  )}
+                  {isOfficer && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-bold uppercase">
+                      Officer
+                    </span>
+                  )}
                 </Link>
                 <button
                   onClick={handleLogout}

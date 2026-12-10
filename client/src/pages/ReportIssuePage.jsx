@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate, useSearchParams, useLocation, Link } from 'react-router-dom';
 import { 
   Upload, 
@@ -11,14 +11,22 @@ import {
   Clock, 
   X, 
   Compass, 
-  ThumbsUp,
-  ShieldCheck,
-  ShieldAlert
+  ShieldAlert,
+  AlertCircle,
+  RefreshCw,
+  FileImage
 } from 'lucide-react';
 import { CIVIC_CATEGORIES } from '../services/mockData';
 import { useComplaints } from '../context/ComplaintContext';
 import { useAuth } from '../context/AuthContext';
 import StatusBadge from '../components/StatusBadge';
+import LocationMapPicker from '../components/LocationMapPicker';
+import {
+  formatFileSize,
+  validateImageFileClient,
+  isValidCoordinatePair,
+  getGeolocationErrorMessage
+} from '../utils/reportHelpers';
 
 export default function ReportIssuePage() {
   const navigate = useNavigate();
@@ -32,78 +40,174 @@ export default function ReportIssuePage() {
   const urlCategory = searchParams.get('cat') || 'pothole';
   const [selectedCategory, setSelectedCategory] = useState(urlCategory);
 
-  // Form State
-  const [imageUrl, setImageUrl] = useState('');
+  // Photo Upload State
+  const [selectedFile, setSelectedFile] = useState(null);
   const [imagePreview, setImagePreview] = useState('');
+  const [fileError, setFileError] = useState('');
+
+  // Location & Map State (never hardcoded coordinates)
   const [locationAddress, setLocationAddress] = useState('');
-  const [coordinates, setCoordinates] = useState({ lat: 17.4435, lng: 78.3772 });
+  const [coordinates, setCoordinates] = useState(null);
+  const [locationSource, setLocationSource] = useState('manual');
+  const [locationConfirmed, setLocationConfirmed] = useState(false);
+  const [gpsStatus, setGpsStatus] = useState('idle'); // 'idle' | 'loading' | 'success' | 'error'
+  const [gpsError, setGpsError] = useState('');
+
   const [description, setDescription] = useState('');
-  const [gpsLoading, setGpsLoading] = useState(false);
-  const [gpsSuccess, setGpsSuccess] = useState(false);
+  const [formError, setFormError] = useState('');
 
   // Verification Workflow State: 'form' | 'checking' | 'verified' | 'duplicate' | 'needs_review' | 'error'
   const [verificationStage, setVerificationStage] = useState('form');
   const [verificationResult, setVerificationResult] = useState(null);
-  const [addedInfoSuccess, setAddedInfoSuccess] = useState(false);
   const [submitErrorMessage, setSubmitErrorMessage] = useState('');
 
-  // Handle Photo File Upload
-  const handleFileChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      const objectUrl = URL.createObjectURL(file);
-      setImagePreview(objectUrl);
-      setImageUrl(objectUrl);
-    }
-  };
+  // Clean up transient preview URL on replace or unmount
+  useEffect(() => {
+    return () => {
+      if (imagePreview && imagePreview.startsWith('blob:')) {
+        URL.revokeObjectURL(imagePreview);
+      }
+    };
+  }, [imagePreview]);
 
-  const handleRemovePhoto = () => {
+  const resetReportForm = () => {
+    setVerificationStage('form');
+    setVerificationResult(null);
+    setDescription('');
+    setSelectedFile(null);
     setImagePreview('');
-    setImageUrl('');
+    setFileError('');
+    setLocationAddress('');
+    setCoordinates(null);
+    setLocationSource('manual');
+    setLocationConfirmed(false);
+    setGpsStatus('idle');
+    setGpsError('');
+    setFormError('');
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
     }
   };
 
-  // Real GPS Location Pinning via HTML5 Geolocation API
-  const handleUseMyLocation = () => {
-    setGpsLoading(true);
-    setGpsSuccess(false);
+  // Handle Photo File Selection with Client Validation
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0] || null;
+    if (!file) return;
 
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          setGpsLoading(false);
-          setGpsSuccess(true);
-          const lat = parseFloat(pos.coords.latitude.toFixed(6));
-          const lng = parseFloat(pos.coords.longitude.toFixed(6));
-          setLocationAddress(`GPS Coordinates (${lat}, ${lng})`);
-          setCoordinates({ lat, lng });
-        },
-        () => {
-          // Fallback if browser permission is denied
-          setTimeout(() => {
-            setGpsLoading(false);
-            setGpsSuccess(true);
-            setLocationAddress('Reported Citizen Location');
-            setCoordinates({ lat: 17.4435, lng: 78.3772 });
-          }, 400);
-        },
-        { timeout: 5000 }
-      );
-    } else {
-      setTimeout(() => {
-        setGpsLoading(false);
-        setGpsSuccess(true);
-        setLocationAddress('Reported Citizen Location');
-        setCoordinates({ lat: 17.4435, lng: 78.3772 });
-      }, 400);
+    const validation = validateImageFileClient(file);
+    if (!validation.valid) {
+      setFileError(validation.message);
+      setSelectedFile(null);
+      setImagePreview('');
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+      return;
+    }
+
+    setFileError('');
+    setFormError('');
+    setSelectedFile(file);
+    const objectUrl = URL.createObjectURL(file);
+    setImagePreview(objectUrl);
+  };
+
+  const handleRemovePhoto = () => {
+    setSelectedFile(null);
+    setImagePreview('');
+    setFileError('');
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
     }
   };
 
-  // Submission & Real Verification Trigger (Calls POST /api/complaints)
+  const isAutoGeneratedAddress = (value) => {
+    const trimmed = (value || '').trim();
+    return (
+      !trimmed ||
+      trimmed.startsWith('GPS Coordinates (') ||
+      trimmed.startsWith('Pinned Location (')
+    );
+  };
+
+  // Real GPS Location Pinning via HTML5 Geolocation API (no hardcoded fallback coordinates)
+  const handleUseMyLocation = () => {
+    setGpsStatus('loading');
+    setGpsError('');
+    setFormError('');
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatus('error');
+      setGpsError(
+        'Geolocation is not supported in this browser. Enter your street address manually or drop a pin on the map.'
+      );
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = parseFloat(pos.coords.latitude.toFixed(6));
+        const lng = parseFloat(pos.coords.longitude.toFixed(6));
+
+        if (!isValidCoordinatePair({ lat, lng })) {
+          setGpsStatus('error');
+          setGpsError('Received invalid GPS coordinates from device. Please retry or pick a pin on the map.');
+          return;
+        }
+
+        setGpsStatus('success');
+        setGpsError('');
+        setCoordinates({ lat, lng });
+        setLocationSource('gps');
+        setLocationConfirmed(false);
+        if (isAutoGeneratedAddress(locationAddress)) {
+          setLocationAddress(`GPS Coordinates (${lat}, ${lng})`);
+        }
+      },
+      (err) => {
+        setGpsStatus('error');
+        setGpsError(getGeolocationErrorMessage(err));
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 0
+      }
+    );
+  };
+
+  const handleSelectMapCoordinates = (coords) => {
+    if (!isValidCoordinatePair(coords)) return;
+    setCoordinates(coords);
+    setLocationSource('map');
+    setLocationConfirmed(false);
+    setGpsError('');
+    setFormError('');
+    if (isAutoGeneratedAddress(locationAddress)) {
+      setLocationAddress(`Pinned Location (${coords.lat}, ${coords.lng})`);
+    }
+  };
+
+  const handleClearCoordinates = () => {
+    setCoordinates(null);
+    setLocationSource('manual');
+    setLocationConfirmed(false);
+    setGpsStatus('idle');
+    setGpsError('');
+    if (isAutoGeneratedAddress(locationAddress)) {
+      setLocationAddress('');
+    }
+  };
+
+  const handleConfirmLocation = () => {
+    setLocationConfirmed(true);
+    setFormError('');
+  };
+
+  // Submission & Real Upload + Verification Trigger
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setFormError('');
 
     if (!isAuthenticated) {
       navigate('/login', {
@@ -115,9 +219,28 @@ export default function ReportIssuePage() {
       return;
     }
 
-    if (!imagePreview && !imageUrl) {
-      alert('Please upload a photo of the problem before submitting.');
+    const fileCheck = validateImageFileClient(selectedFile);
+    if (!fileCheck.valid) {
+      setFileError(fileCheck.message);
+      setFormError(fileCheck.message);
       return;
+    }
+
+    const trimmedAddress = locationAddress.trim();
+    if (!trimmedAddress) {
+      setFormError('Please enter a street address or capture a GPS / map location.');
+      return;
+    }
+
+    if (coordinates !== null) {
+      if (!isValidCoordinatePair(coordinates)) {
+        setFormError('Captured coordinates are invalid. Please clear or re-select the pin on the map.');
+        return;
+      }
+      if (!locationConfirmed) {
+        setFormError("Please review your map pin and click 'Confirm Location' before submitting.");
+        return;
+      }
     }
 
     setVerificationStage('checking');
@@ -126,12 +249,15 @@ export default function ReportIssuePage() {
 
     try {
       const payload = {
-        title: description.slice(0, 50) || `${CIVIC_CATEGORIES.find(c => c.id === selectedCategory)?.name || 'Civic'} Issue Reported`,
+        title:
+          description.trim().slice(0, 50) ||
+          `${CIVIC_CATEGORIES.find((c) => c.id === selectedCategory)?.name || 'Civic'} Issue Reported`,
         category: selectedCategory,
-        description: description || 'Civic issue reported by citizen.',
-        location: locationAddress || 'Reported Location',
-        coordinates: coordinates,
-        imageUrl: imageUrl || imagePreview || ''
+        description: description.trim() || 'Civic issue reported by citizen.',
+        location: trimmedAddress,
+        coordinates: coordinates || null,
+        locationSource: coordinates ? locationSource : 'manual',
+        imageFile: selectedFile
       };
 
       const result = await verifyAndAddComplaint(payload);
@@ -164,17 +290,17 @@ export default function ReportIssuePage() {
 
         <div className="space-y-2">
           <h2 className="text-2xl sm:text-3xl font-extrabold text-white">
-            Verifying your report...
+            Submitting your report...
           </h2>
           <p className="text-sm text-slate-300 max-w-md mx-auto leading-relaxed">
-            Running automated duplicate detection against database records within 100 meters.
+            Uploading your photo securely and running automated duplicate detection against nearby municipal records.
           </p>
         </div>
 
         <div className="p-4 rounded-2xl bg-slate-900 border border-slate-800 text-xs text-slate-400 space-y-1.5 max-w-sm mx-auto">
           <div className="flex items-center justify-center gap-2 text-emerald-400 font-medium">
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping"></span>
-            <span>Checking MongoDB active complaints...</span>
+            <span>Saving photo &amp; verifying grievance...</span>
           </div>
         </div>
       </div>
@@ -232,13 +358,8 @@ export default function ReportIssuePage() {
 
         <div className="pt-4">
           <button
-            onClick={() => {
-              setVerificationStage('form');
-              setDescription('');
-              setImagePreview('');
-              setImageUrl('');
-              setLocationAddress('');
-            }}
+            type="button"
+            onClick={resetReportForm}
             className="text-xs text-slate-400 hover:text-emerald-400 underline transition-colors cursor-pointer"
           >
             Report another problem
@@ -298,37 +419,20 @@ export default function ReportIssuePage() {
             </div>
           </div>
 
-          {addedInfoSuccess ? (
-            <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-              <span>Thank you! Your information has been noted for this existing complaint.</span>
-            </div>
-          ) : (
-            <p className="text-[11px] text-slate-400 leading-relaxed bg-slate-950 p-3 rounded-xl border border-slate-800/80">
-              An active complaint is already logged for this issue. To prevent redundant work orders, new reports are linked to the existing record.
-            </p>
-          )}
+          <p className="text-[11px] text-slate-400 leading-relaxed bg-slate-950 p-3 rounded-xl border border-slate-800/80">
+            An active complaint is already logged for this issue. You can monitor its public status updates using the tracking page instead of submitting a duplicate report.
+          </p>
         </div>
 
         {/* Action Buttons */}
         <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
           <Link
-            to={`/complaints/${existing.id || existing.complaintId}`}
+            to={`/track?id=${encodeURIComponent(existing.complaintId || existing.id || '')}`}
             className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl font-bold text-sm bg-blue-600 hover:bg-blue-500 text-white shadow-md transition-all"
           >
             <Search className="w-4 h-4" />
-            <span>View Existing Complaint</span>
+            <span>Track Existing Complaint</span>
           </Link>
-
-          {!addedInfoSuccess && (
-            <button
-              onClick={() => setAddedInfoSuccess(true)}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl font-semibold text-sm bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-all cursor-pointer"
-            >
-              <ThumbsUp className="w-4 h-4 text-cyan-400" />
-              <span>Confirm Location</span>
-            </button>
-          )}
 
           <Link
             to="/"
@@ -341,9 +445,9 @@ export default function ReportIssuePage() {
 
         <div className="pt-2">
           <button
+            type="button"
             onClick={() => {
               setVerificationStage('form');
-              setAddedInfoSuccess(false);
             }}
             className="text-xs text-slate-400 hover:text-white underline transition-colors cursor-pointer"
           >
@@ -413,12 +517,12 @@ export default function ReportIssuePage() {
           <X className="w-8 h-8" />
         </div>
         <div className="space-y-2">
-          <h2 className="text-2xl font-bold text-white">Connection Error</h2>
+          <h2 className="text-2xl font-bold text-white">Submission Error</h2>
           <p className="text-xs text-rose-300 max-w-md mx-auto">
             {submitErrorMessage}
           </p>
           <p className="text-xs text-slate-400 pt-2">
-            Please make sure the backend server is running (<code className="text-emerald-400">cd server &amp;&amp; npm run dev</code>).
+            Check your uploaded photo and location details, or ensure the municipal API server is running.
           </p>
         </div>
         <button
@@ -508,11 +612,29 @@ export default function ReportIssuePage() {
                   Photo Evidence <span className="text-rose-400">*</span>
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Select a photo of the defect from your device.
+                  Upload a photo of the defect from your device (JPEG, PNG, or WebP up to 5 MB).
                 </p>
               </div>
             </div>
           </div>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+            onChange={handleFileChange}
+            className="hidden"
+          />
+
+          {fileError && (
+            <div
+              role="alert"
+              className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+              <span>{fileError}</span>
+            </div>
+          )}
 
           {/* Upload Button Area */}
           {!imagePreview ? (
@@ -530,28 +652,20 @@ export default function ReportIssuePage() {
                     Upload Photo from Device
                   </span>
                   <span className="text-xs text-slate-400 block">
-                    Supports JPG, JPEG, PNG, and WebP formats
+                    Supports JPG, JPEG, PNG, and WebP up to 5 MB
                   </span>
                 </div>
               </button>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                onChange={handleFileChange}
-                className="hidden"
-              />
             </div>
           ) : (
             <div className="space-y-3">
               <div className="relative rounded-2xl overflow-hidden border border-slate-700 bg-slate-950">
                 <img
                   src={imagePreview}
-                  alt="Uploaded civic issue"
+                  alt="Selected civic issue preview"
                   className="w-full h-56 sm:h-72 object-cover"
                 />
-                
+
                 <div className="absolute top-3 left-3 px-3 py-1 rounded-full bg-slate-950/80 backdrop-blur-md text-xs font-medium text-emerald-400 flex items-center gap-1.5 border border-slate-800">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>Photo Selected</span>
@@ -567,27 +681,24 @@ export default function ReportIssuePage() {
                 </button>
               </div>
 
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-emerald-400 flex items-center gap-1">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Photo ready for submission</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-emerald-400 flex items-center gap-1.5 min-w-0">
+                  <FileImage className="w-3.5 h-3.5 flex-shrink-0" />
+                  <span className="truncate font-medium text-slate-200">{selectedFile?.name}</span>
+                  {selectedFile?.size ? (
+                    <span className="text-slate-400 font-mono whitespace-nowrap">
+                      ({formatFileSize(selectedFile.size)})
+                    </span>
+                  ) : null}
                 </span>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="text-xs text-slate-300 hover:text-emerald-400 underline cursor-pointer"
+                  className="text-xs text-slate-300 hover:text-emerald-400 underline cursor-pointer whitespace-nowrap"
                 >
                   Change Photo
                 </button>
               </div>
-
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-                onChange={handleFileChange}
-                className="hidden"
-              />
             </div>
           )}
         </div>
@@ -632,65 +743,128 @@ export default function ReportIssuePage() {
 
         {/* STEP 3: LOCATION */}
         <div className="p-6 sm:p-8 rounded-3xl bg-slate-900/80 border border-slate-800 space-y-5 shadow-sm">
-          <div className="flex items-center gap-3">
-            <span className="w-8 h-8 rounded-xl bg-cyan-500/20 text-cyan-400 font-bold flex items-center justify-center text-sm border border-cyan-500/30">
-              3
-            </span>
-            <div>
-              <h2 className="text-lg font-bold text-white">
-                Location <span className="text-rose-400">*</span>
-              </h2>
-              <p className="text-xs text-slate-400">
-                Use your device GPS or enter the street address.
-              </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-3">
+              <span className="w-8 h-8 rounded-xl bg-cyan-500/20 text-cyan-400 font-bold flex items-center justify-center text-sm border border-cyan-500/30">
+                3
+              </span>
+              <div>
+                <h2 className="text-lg font-bold text-white">
+                  Location <span className="text-rose-400">*</span>
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Capture device GPS coordinates, select a point on the map, or enter a street address manually.
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div className="space-y-3">
-            <button
-              type="button"
-              onClick={handleUseMyLocation}
-              disabled={gpsLoading}
-              className={`w-full py-3.5 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 border transition-all cursor-pointer ${
-                gpsSuccess
-                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                  : 'bg-cyan-600 hover:bg-cyan-500 text-white border-transparent shadow-sm'
+            <span
+              className={`text-[11px] px-2.5 py-1 rounded-full font-semibold border ${
+                locationSource === 'gps'
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                  : locationSource === 'map'
+                    ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'
               }`}
             >
-              {gpsLoading ? (
-                <>
-                  <Compass className="w-4 h-4 animate-spin" />
-                  <span>Obtaining GPS location...</span>
-                </>
-              ) : gpsSuccess ? (
-                <>
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  <span>GPS Location Detected</span>
-                </>
-              ) : (
-                <>
-                  <MapPin className="w-4 h-4" />
-                  <span>Use My Location (GPS)</span>
-                </>
+              {locationSource === 'gps'
+                ? 'Source: GPS'
+                : locationSource === 'map'
+                  ? 'Source: Map Pin'
+                  : 'Source: Manual Address'}
+            </span>
+          </div>
+
+          <div className="space-y-3.5">
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              <button
+                type="button"
+                onClick={handleUseMyLocation}
+                disabled={gpsStatus === 'loading'}
+                className={`flex-1 py-3.5 px-4 rounded-xl font-bold text-sm flex items-center justify-center gap-2 border transition-all cursor-pointer disabled:opacity-60 ${
+                  gpsStatus === 'success' && coordinates
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                    : 'bg-cyan-600 hover:bg-cyan-500 text-white border-transparent shadow-sm'
+                }`}
+              >
+                {gpsStatus === 'loading' ? (
+                  <>
+                    <Compass className="w-4 h-4 animate-spin" />
+                    <span>Obtaining GPS location...</span>
+                  </>
+                ) : gpsStatus === 'success' && coordinates ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                    <span>GPS Coordinates Captured (Re-detect)</span>
+                  </>
+                ) : (
+                  <>
+                    <MapPin className="w-4 h-4" />
+                    <span>Use My Location (GPS)</span>
+                  </>
+                )}
+              </button>
+
+              {gpsStatus === 'error' && (
+                <button
+                  type="button"
+                  onClick={handleUseMyLocation}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-xl font-bold text-xs bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/40 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-4 h-4" />
+                  <span>Retry GPS</span>
+                </button>
               )}
-            </button>
+            </div>
+
+            {gpsError && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex items-start gap-2.5"
+              >
+                <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
+                <span>{gpsError}</span>
+              </div>
+            )}
 
             <div className="space-y-1.5 pt-1">
-              <label className="text-xs text-slate-400 font-medium block">
+              <label htmlFor="report-location-address" className="text-xs text-slate-400 font-medium block">
                 Street name, landmark, or address: <span className="text-rose-400">*</span>
               </label>
               <div className="relative">
                 <MapPin className="w-4 h-4 text-slate-500 absolute left-3.5 top-3.5" />
                 <input
+                  id="report-location-address"
                   type="text"
                   required
                   value={locationAddress}
-                  onChange={(e) => setLocationAddress(e.target.value)}
+                  onChange={(e) => {
+                    setLocationAddress(e.target.value);
+                    setFormError('');
+                  }}
                   placeholder="e.g. Near Bus Stand, Main Commercial Road"
                   className="w-full pl-10 pr-4 py-3 bg-slate-950 border border-slate-700 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500"
                 />
               </div>
             </div>
+
+            <LocationMapPicker
+              coordinates={coordinates}
+              locationSource={locationSource}
+              confirmed={locationConfirmed}
+              onSelectCoordinates={handleSelectMapCoordinates}
+              onClearCoordinates={handleClearCoordinates}
+              onConfirmLocation={handleConfirmLocation}
+            />
+
+            {coordinates && !locationConfirmed && (
+              <p className="text-xs text-amber-300 flex items-center gap-1.5">
+                <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+                <span>
+                  Pin placed at {coordinates.lat.toFixed(6)}, {coordinates.lng.toFixed(6)}. Click &quot;Confirm Location&quot; above before submitting, or drag the pin to adjust.
+                </span>
+              </p>
+            )}
           </div>
         </div>
 
@@ -721,8 +895,18 @@ export default function ReportIssuePage() {
           </div>
         </div>
 
-        {/* SUBMIT BUTTON */}
-        <div>
+        {/* FORM VALIDATION ALERT & SUBMIT BUTTON */}
+        <div className="space-y-3">
+          {formError && (
+            <div
+              role="alert"
+              className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-4 h-4 text-rose-400 flex-shrink-0 mt-0.5" />
+              <span>{formError}</span>
+            </div>
+          )}
+
           <button
             type="submit"
             className="w-full py-4 px-6 rounded-2xl font-extrabold text-base bg-emerald-600 hover:bg-emerald-500 text-white shadow-lg shadow-emerald-600/30 transition-all flex items-center justify-center gap-2.5 cursor-pointer"
@@ -730,8 +914,8 @@ export default function ReportIssuePage() {
             <span>Submit Complaint</span>
             <ArrowRight className="w-5 h-5" />
           </button>
-          <p className="text-center text-xs text-slate-500 mt-2">
-            Your complaint will be stored in MongoDB and verified against nearby active grievances.
+          <p className="text-center text-xs text-slate-500">
+            Your photo will be uploaded and your complaint will be verified against nearby active grievances.
           </p>
         </div>
 

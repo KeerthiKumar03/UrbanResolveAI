@@ -1,219 +1,190 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { CIVIC_CATEGORIES } from '../services/mockData';
 import { useAuth } from './AuthContext';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
-// Configurable duplicate proximity threshold (default: 100 meters)
-export const DUPLICATE_DISTANCE_THRESHOLD_METERS = 100;
-
-// Haversine formula to compute distance in meters between two coordinates
-export function calculateDistanceMeters(lat1, lon1, lat2, lon2) {
-  if (!lat1 || !lon1 || !lat2 || !lon2) return Infinity;
-  const R = 6371e3; // Earth's radius in metres
-  const φ1 = (lat1 * Math.PI) / 180;
-  const φ2 = (lat2 * Math.PI) / 180;
-  const Δφ = ((lat2 - lat1) * Math.PI) / 180;
-  const Δλ = ((lon2 - lon1) * Math.PI) / 180;
-
-  const a =
-    Math.sin(Δφ / 2) * Math.sin(Δφ / 2) +
-    Math.cos(φ1) * Math.cos(φ2) * Math.sin(Δλ / 2) * Math.sin(Δλ / 2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-  return R * c;
-}
-
 /**
- * Helper to format backend complaint documents for UI display
+ * Formats backend complaint documents for citizen UI consumption without inventing
+ * mock priorities, departments, assignments, or synthetic timelines.
  */
-function enrichComplaint(c, currentUser) {
-  const matchingCat = CIVIC_CATEGORIES.find(cat => cat.id === c.category) || CIVIC_CATEGORIES[0];
+function normalizeComplaint(c) {
+  if (!c) return null;
+  const matchingCat = CIVIC_CATEGORIES.find((cat) => cat.id === c.category);
   const complaintId = c.complaintId || c.id;
-  const status = c.status || 'Submitted';
 
   return {
     ...c,
     id: complaintId,
     complaintId: complaintId,
-    title: c.title || `${matchingCat.name} Issue Reported`,
-    category: c.category || 'pothole',
-    categoryName: matchingCat.name,
+    title: c.title || `${matchingCat ? matchingCat.name : (c.category || 'Civic')} Issue`,
+    category: c.category || '',
+    categoryName: matchingCat ? matchingCat.name : (c.category || 'Civic Issue'),
     description: c.description || '',
-    location: c.location || 'Reported Location',
+    location: c.location || '',
     coordinates: c.coordinates || null,
-    priority: matchingCat.defaultPriority || 'Medium',
-    status: status,
+    locationSource: c.locationSource || 'unknown',
+    priority: c.priority || 'Medium',
+    status: c.status || 'Submitted',
     verificationStatus: c.verificationStatus || 'VERIFIED',
     duplicateOf: c.duplicateOf || null,
     imageUrl: c.imageUrl || '',
-    assignedDepartment: matchingCat.department,
-    assignedOfficer: null,
-    aiAnalysis: null,
-    createdAt: c.createdAt || new Date().toISOString(),
-    updatedAt: c.updatedAt || new Date().toISOString(),
-    citizen: {
-      name: currentUser?.name || 'Citizen User',
-      role: currentUser?.role || 'Citizen'
-    },
-    timeline: [
-      {
-        stage: 'Submitted',
-        title: 'Complaint Registered',
-        description: 'Citizen submitted grievance.',
-        timestamp: c.createdAt ? new Date(c.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'Logged',
-        completed: true,
-        current: status === 'Submitted'
-      },
-      {
-        stage: 'Under Verification',
-        title: 'Municipal Verification',
-        description: 'Automated location validation & duplicate checking.',
-        timestamp: status !== 'Submitted' ? 'Completed' : 'Pending',
-        completed: status !== 'Submitted',
-        current: status === 'Under Verification'
-      },
-      {
-        stage: 'Verified',
-        title: 'Verification Complete',
-        description: 'Accepted into municipal workflow.',
-        timestamp: status === 'Verified' || status === 'In Progress' || status === 'Resolved' ? 'Completed' : 'Pending',
-        completed: status === 'Verified' || status === 'In Progress' || status === 'Resolved',
-        current: status === 'Verified'
-      },
-      {
-        stage: 'In Progress',
-        title: 'Field Resolution',
-        description: 'Repair work by municipal department.',
-        timestamp: status === 'Resolved' ? 'Completed' : 'Pending',
-        completed: status === 'Resolved',
-        current: status === 'In Progress'
-      },
-      {
-        stage: 'Resolved',
-        title: 'Resolution Complete',
-        description: 'Complaint resolved.',
-        timestamp: status === 'Resolved' ? 'Completed' : 'Pending',
-        completed: status === 'Resolved',
-        current: status === 'Resolved'
-      }
-    ]
+    assignedDepartment: typeof c.assignedDepartment === 'string' ? c.assignedDepartment : '',
+    assignedOfficer: c.assignedOfficer || null,
+    rejectionReason: typeof c.rejectionReason === 'string' ? c.rejectionReason : '',
+    resolutionNotes: typeof c.resolutionNotes === 'string' ? c.resolutionNotes : '',
+    resolvedAt: c.resolvedAt || null,
+    statusHistory: Array.isArray(c.statusHistory) ? c.statusHistory : [],
+    activityHistory: Array.isArray(c.activityHistory) ? c.activityHistory : [],
+    aiAnalysis: c.aiAnalysis || null,
+    createdAt: c.createdAt || null,
+    updatedAt: c.updatedAt || null
   };
 }
 
 const ComplaintContext = createContext(null);
 
 export function ComplaintProvider({ children }) {
-  const { user, token, getAuthHeaders } = useAuth();
+  const { user } = useAuth();
 
   const [complaints, setComplaints] = useState([]);
   const [loadingComplaints, setLoadingComplaints] = useState(false);
+  const [complaintsError, setComplaintsError] = useState('');
   const [backendAvailable, setBackendAvailable] = useState(null);
 
-  // Fetch only the authenticated citizen's complaints from GET /api/complaints/my
-  useEffect(() => {
-    let isMounted = true;
-
-    if (!user) {
+  const fetchMyComplaints = useCallback(async () => {
+    // Citizen-only complaint fetching: avoid unnecessary/unauthorized calls for anonymous, officer, or admin users
+    if (!user || user.role !== 'citizen') {
       setComplaints([]);
+      setComplaintsError('');
+      setBackendAvailable(null);
       setLoadingComplaints(false);
       return;
     }
 
-    const fetchMyComplaints = async () => {
-      setLoadingComplaints(true);
-      try {
-        const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-        const res = await fetch(`${API_BASE_URL}/complaints/my`, {
-          method: 'GET',
-          headers,
-          credentials: 'include'
-        });
+    setLoadingComplaints(true);
+    setComplaintsError('');
+    try {
+      const res = await fetch(`${API_BASE_URL}/complaints/my`, {
+        method: 'GET',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include'
+      });
 
-        if (res.ok) {
-          const data = await res.json();
-          if (isMounted && data.success && Array.isArray(data.complaints)) {
-            setBackendAvailable(true);
-            const enriched = data.complaints.map(c => enrichComplaint(c, user));
-            setComplaints(enriched);
-          }
-        } else {
-          if (isMounted) setBackendAvailable(false);
-        }
-      } catch (err) {
-        if (isMounted) {
-          setBackendAvailable(false);
-          console.warn('[ComplaintContext] Backend API error fetching personal complaints:', err.message);
-        }
-      } finally {
-        if (isMounted) setLoadingComplaints(false);
+      const data = await res.json().catch(() => ({}));
+
+      if (res.ok && data.success && Array.isArray(data.complaints)) {
+        setBackendAvailable(true);
+        setComplaints(data.complaints.map(normalizeComplaint).filter(Boolean));
+      } else {
+        setBackendAvailable(false);
+        setComplaintsError(data.message || 'Unable to load your complaints from the server.');
       }
-    };
+    } catch (err) {
+      setBackendAvailable(false);
+      setComplaintsError('Unable to reach the server to load your complaints.');
+      console.warn('[ComplaintContext] Backend API error fetching personal complaints:', err.message);
+    } finally {
+      setLoadingComplaints(false);
+    }
+  }, [user]);
 
+  // Fetch only the authenticated citizen's complaints from GET /api/complaints/my
+  useEffect(() => {
     fetchMyComplaints();
-    return () => { isMounted = false; };
-  }, [user, token]);
+  }, [fetchMyComplaints]);
 
-  // Compute live statistics strictly from current citizen complaints
+  // Compute live statistics strictly from actual complaint statuses
   const stats = {
     total: complaints.length,
-    underVerification: complaints.filter(c => c.status === 'Under Verification').length,
-    inProgress: complaints.filter(c => c.status === 'In Progress').length,
-    resolved: complaints.filter(c => c.status === 'Resolved').length,
-    verified: complaints.filter(c => c.status === 'Verified').length,
-    submitted: complaints.filter(c => c.status === 'Submitted').length
+    submitted: complaints.filter((c) => c.status === 'Submitted').length,
+    underVerification: complaints.filter((c) => c.status === 'Under Verification').length,
+    verified: complaints.filter((c) => c.status === 'Verified').length,
+    inProgress: complaints.filter((c) => c.status === 'In Progress').length,
+    resolved: complaints.filter((c) => c.status === 'Resolved').length,
+    rejected: complaints.filter((c) => c.status === 'Rejected').length
   };
 
   const getComplaintById = (id) => {
     if (!id) return null;
     const cleanId = id.trim().toUpperCase();
-    return complaints.find(c => (c.id && c.id.toUpperCase() === cleanId) || (c.complaintId && c.complaintId.toUpperCase() === cleanId)) || null;
+    return (
+      complaints.find(
+        (c) =>
+          (c.id && c.id.toUpperCase() === cleanId) ||
+          (c.complaintId && c.complaintId.toUpperCase() === cleanId)
+      ) || null
+    );
   };
 
   /**
-   * Fetch a single complaint's details from backend (verifying ownership)
+   * Fetch fresh single complaint details from backend (GET /api/complaints/:complaintId)
    */
-  const fetchComplaintById = async (complaintId) => {
-    if (!complaintId) return null;
+  const fetchComplaintById = useCallback(async (complaintId) => {
+    if (!complaintId || !user || user.role !== 'citizen') return null;
     const cleanId = complaintId.trim().toUpperCase();
 
-    // Check local memory first
-    const cached = getComplaintById(cleanId);
-    if (cached) return cached;
+    const res = await fetch(`${API_BASE_URL}/complaints/${encodeURIComponent(cleanId)}`, {
+      method: 'GET',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include'
+    });
 
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE_URL}/complaints/${cleanId}`, {
-        method: 'GET',
-        headers,
-        credentials: 'include'
-      });
+    const data = await res.json().catch(() => ({}));
 
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}));
-        throw new Error(errorData.message || `Error ${res.status}`);
-      }
-
-      const data = await res.json();
-      if (data.success && data.complaint) {
-        const enriched = enrichComplaint(data.complaint, user);
-        return enriched;
-      }
-      return null;
-    } catch (err) {
-      console.warn('[ComplaintContext] Failed to fetch complaint details:', err.message);
+    if (!res.ok) {
+      const err = new Error(data.message || `Error ${res.status}`);
+      err.status = res.status;
       throw err;
     }
+
+    if (data.success && data.complaint) {
+      const normalized = normalizeComplaint(data.complaint);
+      setComplaints((prev) => {
+        const exists = prev.some((item) => item.id === normalized.id);
+        if (!exists) return prev;
+        return prev.map((item) => (item.id === normalized.id ? normalized : item));
+      });
+      return normalized;
+    }
+
+    return null;
+  }, [user]);
+
+  /**
+   * Uploads a validated image file via POST /api/uploads/image using multipart/form-data.
+   */
+  const uploadComplaintImage = async (file) => {
+    const formData = new FormData();
+    formData.append('image', file);
+
+    const res = await fetch(`${API_BASE_URL}/uploads/image`, {
+      method: 'POST',
+      credentials: 'include',
+      body: formData
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success || !data.image?.url) {
+      throw new Error(data.message || `Image upload failed (${res.status}).`);
+    }
+
+    return data.image;
   };
 
   /**
    * VERIFICATION & SUBMISSION WORKFLOW:
-   * Connects directly to POST /api/complaints backed by MongoDB and real duplicate detection.
-   * Requires authenticated citizen session.
+   * Uploads image file if supplied, then submits complaint to POST /api/complaints.
    */
   const verifyAndAddComplaint = async (newComplaintData) => {
-    if (!user) {
-      throw new Error('Authentication required. Please sign in to submit a complaint.');
+    if (!user || user.role !== 'citizen') {
+      throw new Error('Citizen authentication is required to submit a complaint.');
+    }
+
+    let persistedImageUrl = newComplaintData.imageUrl || '';
+    if (newComplaintData.imageFile) {
+      const uploaded = await uploadComplaintImage(newComplaintData.imageFile);
+      persistedImageUrl = uploaded.url;
     }
 
     const payload = {
@@ -221,72 +192,74 @@ export function ComplaintProvider({ children }) {
       title: newComplaintData.title,
       description: newComplaintData.description,
       location: newComplaintData.location,
-      coordinates: newComplaintData.coordinates,
-      imageUrl: newComplaintData.imageUrl
+      coordinates: newComplaintData.coordinates || null,
+      locationSource: newComplaintData.locationSource || (newComplaintData.coordinates ? 'gps' : 'manual'),
+      imageUrl: persistedImageUrl
     };
 
-    try {
-      const headers = getAuthHeaders({ 'Content-Type': 'application/json' });
-      const response = await fetch(`${API_BASE_URL}/complaints`, {
-        method: 'POST',
-        headers,
-        credentials: 'include',
-        body: JSON.stringify(payload)
-      });
+    const response = await fetch(`${API_BASE_URL}/complaints`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(payload)
+    });
 
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || `Server responded with status ${response.status}`);
-      }
-
-      const data = await response.json();
-
-      if (data.outcome === 'VERIFIED') {
-        const enriched = enrichComplaint(data.complaint, user);
-        setComplaints(prev => [enriched, ...prev.filter(c => c.id !== enriched.id)]);
-        return {
-          outcome: 'VERIFIED',
-          complaint: enriched
-        };
-      } else if (data.outcome === 'POSSIBLE_DUPLICATE') {
-        return {
-          outcome: 'POSSIBLE_DUPLICATE',
-          existingComplaint: data.existingComplaint,
-          message: data.message
-        };
-      } else if (data.outcome === 'NEEDS_REVIEW') {
-        return {
-          outcome: 'NEEDS_REVIEW',
-          referenceId: data.referenceId,
-          message: data.message
-        };
-      }
-
-      return data;
-    } catch (err) {
-      console.error('[ComplaintContext] Backend submission error:', err);
-      throw err;
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.message || `Server responded with status ${response.status}`);
     }
+
+    const data = await response.json();
+
+    if (data.outcome === 'VERIFIED' && data.complaint) {
+      const normalized = normalizeComplaint(data.complaint);
+      setComplaints((prev) => [normalized, ...prev.filter((c) => c.id !== normalized.id)]);
+      return {
+        outcome: 'VERIFIED',
+        complaint: normalized
+      };
+    }
+
+    if (data.outcome === 'POSSIBLE_DUPLICATE') {
+      return {
+        outcome: 'POSSIBLE_DUPLICATE',
+        existingComplaint: data.existingComplaint,
+        message: data.message
+      };
+    }
+
+    if (data.outcome === 'NEEDS_REVIEW') {
+      return {
+        outcome: 'NEEDS_REVIEW',
+        referenceId: data.referenceId,
+        message: data.message
+      };
+    }
+
+    return data;
   };
 
-  // Reset complaints cache
   const resetToDefault = () => {
     setComplaints([]);
-    localStorage.removeItem('urbanresolve_complaints');
+    setComplaintsError('');
   };
 
   return (
-    <ComplaintContext.Provider value={{
-      complaints,
-      loadingComplaints,
-      stats,
-      currentUser: user,
-      getComplaintById,
-      fetchComplaintById,
-      verifyAndAddComplaint,
-      resetToDefault,
-      backendAvailable
-    }}>
+    <ComplaintContext.Provider
+      value={{
+        complaints,
+        loadingComplaints,
+        complaintsError,
+        stats,
+        currentUser: user,
+        getComplaintById,
+        fetchComplaintById,
+        refreshComplaints: fetchMyComplaints,
+        verifyAndAddComplaint,
+        resetToDefault,
+        backendAvailable
+      }}
+    >
       {children}
     </ComplaintContext.Provider>
   );

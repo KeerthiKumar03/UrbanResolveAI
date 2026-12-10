@@ -13,8 +13,9 @@ export default function LoginPage() {
   const [errorMessage, setErrorMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Preserve intended destination after login
-  const targetDestination = location.state?.from || '/dashboard';
+  // Preserve intended destination after login, or route by authenticated role
+  const explicitFrom = location.state?.from || null;
+  const targetDestination = explicitFrom || '/dashboard';
   const redirectNotice = location.state?.message;
 
   const handleSubmit = async (e) => {
@@ -28,13 +29,19 @@ export default function LoginPage() {
 
     setIsSubmitting(true);
     try {
-      await login(email.trim(), password);
+      const loggedInUser = await login(email.trim(), password);
 
-      // Successfully authenticated by backend - navigate to original destination
-      if (typeof targetDestination === 'object' && targetDestination.pathname) {
-        navigate(`${targetDestination.pathname}${targetDestination.search || ''}`, { replace: true });
+      // Successfully authenticated by backend - navigate to intended destination or role dashboard
+      if (explicitFrom && typeof explicitFrom === 'object' && explicitFrom.pathname) {
+        navigate(`${explicitFrom.pathname}${explicitFrom.search || ''}`, { replace: true });
+      } else if (explicitFrom && typeof explicitFrom === 'string') {
+        navigate(explicitFrom, { replace: true });
+      } else if (loggedInUser?.role === 'admin') {
+        navigate('/admin', { replace: true });
+      } else if (loggedInUser?.role === 'officer') {
+        navigate('/officer', { replace: true });
       } else {
-        navigate(targetDestination, { replace: true });
+        navigate('/dashboard', { replace: true });
       }
     } catch (err) {
       setErrorMessage(err.message || 'Invalid email or password. Please try again.');
@@ -53,10 +60,10 @@ export default function LoginPage() {
             <ShieldCheck className="w-6 h-6" />
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-white">
-            Citizen Sign In
+            Sign In to UrbanResolve
           </h1>
           <p className="text-xs text-slate-400">
-            Access your civic dashboard, report issues, and manage grievances
+            Access your citizen, officer, or administrator workspace
           </p>
         </div>
 

@@ -1,9 +1,8 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
+const { getJwtSecret, TOKEN_EXPIRY, COOKIE_NAME, getCookieOptions } = require('../config/jwt');
 
-const JWT_SECRET = process.env.JWT_SECRET || 'urbanresolve_jwt_secret_dev_key_2026_super_secure_98765';
-const TOKEN_EXPIRY = '7d';
-const COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000; // 7 days in ms
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Helper to generate JWT token
@@ -16,7 +15,7 @@ function generateToken(user) {
       role: user.role,
       name: user.name
     },
-    JWT_SECRET,
+    getJwtSecret(),
     { expiresIn: TOKEN_EXPIRY }
   );
 }
@@ -25,14 +24,7 @@ function generateToken(user) {
  * Helper to set HttpOnly auth cookie
  */
 function setAuthCookie(res, token) {
-  const isProduction = process.env.NODE_ENV === 'production';
-  res.cookie('token', token, {
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'none' : 'lax',
-    maxAge: COOKIE_MAX_AGE,
-    path: '/'
-  });
+  res.cookie(COOKIE_NAME, token, getCookieOptions());
 }
 
 /**
@@ -41,17 +33,32 @@ function setAuthCookie(res, token) {
  */
 const register = async (req, res) => {
   try {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid request payload.'
+      });
+    }
+
     const { name, email, password } = req.body;
 
-    // 1. Validation: Required fields
-    if (!name || typeof name !== 'string' || !name.trim()) {
+    // 1. Validation: Required fields & bounds matching User schema
+    if (typeof name !== 'string' || !name.trim()) {
       return res.status(400).json({
         success: false,
         message: 'Full name is required.'
       });
     }
 
-    if (!email || typeof email !== 'string' || !email.trim()) {
+    const cleanName = name.trim();
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      return res.status(400).json({
+        success: false,
+        message: 'Full name must be between 2 and 100 characters long.'
+      });
+    }
+
+    if (typeof email !== 'string' || !email.trim()) {
       return res.status(400).json({
         success: false,
         message: 'Email address is required.'
@@ -59,25 +66,24 @@ const register = async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(cleanEmail)) {
+    if (cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
       return res.status(400).json({
         success: false,
         message: 'Please provide a valid email address.'
       });
     }
 
-    if (!password || typeof password !== 'string') {
+    if (typeof password !== 'string' || !password.trim()) {
       return res.status(400).json({
         success: false,
         message: 'Password is required.'
       });
     }
 
-    if (password.length < 6) {
+    if (password.length < 6 || password.length > 128) {
       return res.status(400).json({
         success: false,
-        message: 'Password must be at least 6 characters long.'
+        message: 'Password must be between 6 and 128 characters long.'
       });
     }
 
@@ -92,7 +98,7 @@ const register = async (req, res) => {
 
     // 3. Create user (Enforce citizen role for public registration)
     const newUser = new User({
-      name: name.trim(),
+      name: cleanName,
       email: cleanEmail,
       password: password,
       role: 'citizen' // Public registration strictly creates citizen accounts
@@ -111,7 +117,7 @@ const register = async (req, res) => {
       user: savedUser.toSafeObject()
     });
   } catch (error) {
-    console.error('[AuthController] Error in register:', error);
+    console.error('[AuthController] Error in register:', error.message);
     // MongoDB duplicate key error check (E11000)
     if (error.code === 11000) {
       return res.status(409).json({
@@ -121,8 +127,7 @@ const register = async (req, res) => {
     }
     return res.status(500).json({
       success: false,
-      message: 'Registration failed due to a server error. Please try again.',
-      error: process.env.NODE_ENV === 'development' ? error.message : undefined
+      message: 'Registration failed due to a server error. Please try again.'
     });
   }
 };
@@ -133,9 +138,16 @@ const register = async (req, res) => {
  */
 const login = async (req, res) => {
   try {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid request payload.'
+      });
+    }
+
     const { email, password } = req.body;
 
-    if (!email || !password) {
+    if (typeof email !== 'string' || !email.trim() || typeof password !== 'string' || !password) {
       return res.status(400).json({
         success: false,
         message: 'Please provide both email and password.'
@@ -143,6 +155,19 @@ const login = async (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
+    if (cleanEmail.length > 254 || !EMAIL_REGEX.test(cleanEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid email address.'
+      });
+    }
+
+    if (password.length > 128) {
+      return res.status(401).json({
+        success: false,
+        message: 'Invalid email or password.'
+      });
+    }
 
     // Find user with password included explicitly
     const user = await User.findOne({ email: cleanEmail }).select('+password');
@@ -173,11 +198,10 @@ const login = async (req, res) => {
       user: user.toSafeObject()
     });
   } catch (error) {
-    console.error('[AuthController] Error in login:', error);
+    console.error('[AuthController] Error in login:', error.message);
     return res.status(500).json({
       success: false,
-      message: 'Login failed due to a server error. Please try again.',
-      error: process.env.NODE_ENV === 'development' ? error.message : undefined
+      message: 'Login failed due to a server error. Please try again.'
     });
   }
 };
@@ -188,20 +212,15 @@ const login = async (req, res) => {
  */
 const logout = async (req, res) => {
   try {
-    const isProduction = process.env.NODE_ENV === 'production';
-    res.clearCookie('token', {
-      httpOnly: true,
-      secure: isProduction,
-      sameSite: isProduction ? 'none' : 'lax',
-      path: '/'
-    });
+    const { maxAge, ...clearOptions } = getCookieOptions();
+    res.clearCookie(COOKIE_NAME, clearOptions);
 
     return res.status(200).json({
       success: true,
       message: 'Logged out successfully.'
     });
   } catch (error) {
-    console.error('[AuthController] Error in logout:', error);
+    console.error('[AuthController] Error in logout:', error.message);
     return res.status(500).json({
       success: false,
       message: 'Failed to log out cleanly.'
@@ -220,7 +239,7 @@ const getMe = async (req, res) => {
       user: req.user.toSafeObject()
     });
   } catch (error) {
-    console.error('[AuthController] Error in getMe:', error);
+    console.error('[AuthController] Error in getMe:', error.message);
     return res.status(500).json({
       success: false,
       message: 'Failed to retrieve user profile.'

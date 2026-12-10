@@ -6,41 +6,30 @@ const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api'
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [token, setToken] = useState(() => {
-    try {
-      return localStorage.getItem('urbanresolve_token') || null;
-    } catch {
-      return null;
-    }
-  });
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState(null);
 
-  // Helper to get auth headers (credentials: include handles HttpOnly cookie, Authorization header provides backup)
+  // Helper for request headers; browser authentication relies strictly on HttpOnly cookies (credentials: 'include')
   const getAuthHeaders = (additionalHeaders = {}) => {
-    const headers = { ...additionalHeaders };
-    const activeToken = token || localStorage.getItem('urbanresolve_token');
-    if (activeToken) {
-      headers['Authorization'] = `Bearer ${activeToken}`;
-    }
-    return headers;
+    return { ...additionalHeaders };
   };
 
-  // Restore authenticated session on mount or refresh
+  // Restore authenticated session on mount or refresh via HttpOnly cookie
   useEffect(() => {
     let isMounted = true;
 
+    // Remove any legacy localStorage token from earlier versions
+    try {
+      localStorage.removeItem('urbanresolve_token');
+    } catch {
+      // Ignore storage access errors
+    }
+
     const verifySession = async () => {
       try {
-        const storedToken = localStorage.getItem('urbanresolve_token');
-        const headers = { 'Content-Type': 'application/json' };
-        if (storedToken) {
-          headers['Authorization'] = `Bearer ${storedToken}`;
-        }
-
         const res = await fetch(`${API_BASE_URL}/auth/me`, {
           method: 'GET',
-          headers,
+          headers: { 'Content-Type': 'application/json' },
           credentials: 'include' // Transmits HttpOnly cookie
         });
 
@@ -49,13 +38,8 @@ export function AuthProvider({ children }) {
           if (isMounted && data.success && data.user) {
             setUser(data.user);
           }
-        } else {
-          // If session expired or invalid, clear cached token
-          if (isMounted) {
-            setUser(null);
-            setToken(null);
-            localStorage.removeItem('urbanresolve_token');
-          }
+        } else if (isMounted) {
+          setUser(null);
         }
       } catch (err) {
         console.warn('[AuthContext] Session restore check failed:', err.message);
@@ -93,11 +77,6 @@ export function AuthProvider({ children }) {
       }
 
       setUser(data.user);
-      if (data.token) {
-        setToken(data.token);
-        localStorage.setItem('urbanresolve_token', data.token);
-      }
-
       return data.user;
     } catch (err) {
       setAuthError(err.message);
@@ -127,11 +106,6 @@ export function AuthProvider({ children }) {
       }
 
       setUser(data.user);
-      if (data.token) {
-        setToken(data.token);
-        localStorage.setItem('urbanresolve_token', data.token);
-      }
-
       return data.user;
     } catch (err) {
       setAuthError(err.message);
@@ -152,9 +126,12 @@ export function AuthProvider({ children }) {
       console.warn('[AuthContext] Backend logout endpoint error:', err.message);
     } finally {
       setUser(null);
-      setToken(null);
-      localStorage.removeItem('urbanresolve_token');
-      localStorage.removeItem('urbanresolve_complaints');
+      try {
+        localStorage.removeItem('urbanresolve_token');
+        localStorage.removeItem('urbanresolve_complaints');
+      } catch {
+        // Ignore storage access errors
+      }
     }
   };
 
@@ -162,7 +139,6 @@ export function AuthProvider({ children }) {
     <AuthContext.Provider
       value={{
         user,
-        token,
         isAuthenticated: !!user,
         loading,
         authError,
