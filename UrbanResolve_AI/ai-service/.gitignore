@@ -1,0 +1,51 @@
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+venv_backup/
+.venv/
+ENV/
+.env
+.DS_Store
+.vscode/
+.idea/
+
+# Dataset raw & split images
+datasets/*/raw/
+datasets/*/train/
+datasets/*/val/
+datasets/*/test/
+
+# Downloaded dataset archives
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+*.7z
+
+# Model weights & training runs
+*.pt
+*.pth
+*.onnx
+*.weights
+weights/
+runs/
+
+# Temporary processing artifacts & generated audit CSV/JSON reports
+*.tmp
+*.part
+*.bak
+tmp/
+temp/
+datasets/*/tmp/
+datasets/*/temp/
+datasets/*/reports/
+
+# Always keep dataset documentation, manifest, and preparation scripts trackable
+!datasets/*/DATASET_MANIFEST.md
+!*.md
+!scripts/*.py
